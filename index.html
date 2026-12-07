@@ -713,6 +713,8 @@
       userStarted = true;
 
       var provider = new fb.authM.GoogleAuthProvider();
+      // ログインのたびに、Googleのアカウント選択画面を出す(アカウントを切り替えられるように)
+      provider.setCustomParameters({ prompt: "select_account" });
       fb.authM.signInWithPopup(fb.auth, provider)
         .then(function () {
           // ログイン成功:窓を閉じて、お知らせを出す

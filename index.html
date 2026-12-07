@@ -444,7 +444,7 @@
         });
       })();
     </script>
-    <!-- ===== ログイン機能(ここから) =====
+   <!-- ===== ログイン機能(ここから) =====
      index.html の </body> の直前に、まるごと貼り付けてください -->
 <style>
   /* ログインの窓(Unityの「ログイン」ボタンを押したときだけ出る) */
@@ -478,6 +478,20 @@
     color: #c0305f; text-align: center;
   }
   #login-note { margin-top: 8px; font-size: 11px; line-height: 1.6; color: #999; }
+
+  /* 「ログインが完了しました！」などの、短いお知らせ */
+  #nico-toast {
+    position: fixed; left: 50%; top: 42%; z-index: 40;
+    transform: translate(-50%, -50%);
+    box-sizing: border-box; max-width: 86vw; padding: 16px 26px;
+    border-radius: 18px; background: #fcf5f9; border: 3px solid #df4b95;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+    font-family: sans-serif; font-size: 16px; font-weight: 700;
+    color: #dd2586; text-align: center;
+    opacity: 0; pointer-events: none; transition: opacity 0.25s;
+  }
+  #nico-toast.show { opacity: 1; }
+  #nico-toast.error { color: #c0305f; border-color: #c0305f; }
 </style>
 
 <div id="login-dialog">
@@ -494,6 +508,8 @@
     </div>
   </div>
 </div>
+
+<div id="nico-toast"></div>
 
 <script type="module">
   // Firebase(ログインとクラウド保存)
@@ -514,6 +530,20 @@
     var googleBtn = document.getElementById("login-google");
     var guestBtn = document.getElementById("login-guest");
     var message = document.getElementById("login-message");
+
+    var toast = document.getElementById("nico-toast");
+    var toastTimer = null;
+    var userStarted = false;   // 「Googleでログイン」を自分で押したか(ページを開き直したときの自動ログインと区別する)
+
+    // 短いお知らせを、約2.5秒だけ出す
+    function showToast(text, isError) {
+      toast.textContent = text;
+      toast.className = (isError ? "error " : "") + "show";
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () {
+        toast.className = isError ? "error" : "";
+      }, 2500);
+    }
 
     var fb = null;        // 読み込んだFirebaseの部品
     var loading = null;   // 読み込み中の処理
@@ -567,7 +597,14 @@
       } catch (e) { }
 
       send("OnAuthState", JSON.stringify({ signedIn: !!user }));
-      if (user) closeDialog();
+      if (user) {
+        closeDialog();
+        // 自分でログインしたときだけ、お知らせを出す
+        if (userStarted) {
+          userStarted = false;
+          showToast("ログインが完了しました！", false);
+        }
+      }
     }
 
     // Firebaseのプログラムを読み込む(一度だけ)
@@ -625,12 +662,22 @@
       }
       setMessage("");
       googleBtn.disabled = true;
+      userStarted = true;
 
       var provider = new fb.authM.GoogleAuthProvider();
       fb.authM.signInWithPopup(fb.auth, provider)
         .catch(function (e) {
           console.warn(e);
-          setMessage(errorText(e));
+          userStarted = false;
+          var code = e && e.code ? e.code : "";
+          if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+            // 自分でやめたときは、窓の中のメッセージだけ
+            setMessage(errorText(e));
+          } else {
+            closeDialog();
+            send("OnLoginDialogResult", "cancel");
+            showToast("ログインに失敗しました", true);
+          }
         })
         .then(function () {
           googleBtn.disabled = false;
@@ -654,8 +701,11 @@
     // ログアウト
     window.nicoAuthSignOut = function () {
       if (!fb) return;
-      fb.authM.signOut(fb.auth).catch(function (e) {
+      fb.authM.signOut(fb.auth).then(function () {
+        showToast("ログアウトしました", false);
+      }).catch(function (e) {
         console.warn(e);
+        showToast("ログアウトに失敗しました", true);
         send("OnCloudError", e && e.code ? e.code : "signout-failed");
       });
     };
@@ -694,6 +744,7 @@
   })();
 </script>
 <!-- ===== ログイン機能(ここまで) ===== -->
+
 
   </body>
 </html>

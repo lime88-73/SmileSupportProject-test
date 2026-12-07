@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <title>Smile Support Project</title>
+    <link rel="shortcut icon" href="TemplateData/favicon.ico">
+    <link rel="stylesheet" href="TemplateData/style.css">
+    <style>
+      /* 最初は非表示。Unityの練習画面が出たときだけ、JavaScriptが表示する */
+      #camera-ui {
+        position: fixed; top: 8px; left: 8px; z-index: 10;
+        display: none; flex-direction: column; align-items: flex-start; gap: 6px;
+        font-family: sans-serif;
+      }
+      #camera-button {
+        font: inherit; font-size: 14px; font-weight: 700;
+        padding: 10px 14px; border: 0; border-radius: 8px;
+        background: #e8368f; color: #fff; cursor: pointer;
+      }
+      #camera-label {
+        font-size: 12px; color: #fff; background: rgba(0, 0, 0, 0.55);
+        padding: 4px 8px; border-radius: 6px;
+      }
+      #camera-label:empty { display: none; }
+      #camera-video {
+        display: none; width: 96px; height: 72px; object-fit: cover;
+        border-radius: 6px; background: #000; transform: scaleX(-1);
+        pointer-events: none;
+      }
+
+      /* 名前を入れる窓（Unityの名前の欄を押したときだけ出る） */
+      #name-prompt {
+        position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 20;
+        display: none; align-items: center; justify-content: center;
+        background: rgba(0, 0, 0, 0.45); font-family: sans-serif;
+      }
+      #name-prompt-box {
+        box-sizing: border-box; width: min(86vw, 360px);
+        padding: 22px 20px 18px; border-radius: 18px; background: #fcf5f9;
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+      }
+      #name-prompt-title {
+        font-size: 16px; font-weight: 700; color: #dd2586;
+        text-align: center; margin-bottom: 14px;
+      }
+      #name-prompt-input {
+        box-sizing: border-box; width: 100%; font: inherit; font-size: 18px;
+        padding: 12px 14px; border: 2px solid #f2c3d5; border-radius: 12px;
+        outline: none; background: #fff; text-align: center;
+      }
+      #name-prompt-input:focus { border-color: #df4b95; }
+      #name-prompt-count { margin-top: 6px; font-size: 12px; color: #999; text-align: right; }
+      #name-prompt-buttons { display: flex; gap: 10px; margin-top: 14px; }
+      #name-prompt-buttons button {
+        flex: 1; font: inherit; font-size: 16px; font-weight: 700;
+        padding: 12px 0; border-radius: 999px; cursor: pointer;
+      }
+      #name-prompt-cancel { border: 2px solid #df4b95; background: #fff; color: #df4b95; }
+      #name-prompt-ok { border: 0; background: #dd2586; color: #fff; }
+    </style>
+  </head>
+  <body>
+    <div id="camera-ui">
+      <button id="camera-button">カメラをオンにする</button>
+      <div id="camera-label"></div>
+      <video id="camera-video" playsinline muted></video>
+    </div>
+    <div id="name-prompt">
+      <div id="name-prompt-box">
+        <div id="name-prompt-title">なまえをいれてください</div>
+        <input id="name-prompt-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div id="name-prompt-count"></div>
+        <div id="name-prompt-buttons">
+          <button id="name-prompt-cancel">やめる</button>
+          <button id="name-prompt-ok">OK</button>
+        </div>
+      </div>
+    </div>
+    <div id="unity-container" class="unity-desktop">
+      <canvas id="unity-canvas" width=540 height=960 tabindex="-1"></canvas>
+      <div id="unity-loading-bar">
+        <div id="unity-logo"></div>
+        <div id="unity-progress-bar-empty">
+          <div id="unity-progress-bar-full"></div>
+        </div>
+      </div>
+      <div id="unity-warning"> </div>
+      <div id="unity-footer">
+        <div id="unity-webgl-logo"></div>
+        <div id="unity-fullscreen-button"></div>
+        <div id="unity-build-title">Smile Support Project</div>
+      </div>
+    </div>
+    <script>
+
+      var container = document.querySelector("#unity-container");
+      var canvas = document.querySelector("#unity-canvas");
+      var loadingBar = document.querySelector("#unity-loading-bar");
+      var progressBarFull = document.querySelector("#unity-progress-bar-full");
+      var fullscreenButton = document.querySelector("#unity-fullscreen-button");
+      var warningBanner = document.querySelector("#unity-warning");
+
+      // 顔トラッキング用のスクリプトが、Unityに数値を送るために使う
+      var unityInstanceRef = null;
+
+      // Shows a temporary message banner/ribbon for a few seconds, or
+      // a permanent error message on top of the canvas if type=='error'.
+      // If type=='warning', a yellow highlight color is used.
+      // Modify or remove this function to customize the visually presented
+      // way that non-critical warnings and error messages are presented to the
+      // user.
+      function unityShowBanner(msg, type) {
+        function updateBannerVisibility() {
+          warningBanner.style.display = warningBanner.children.length ? 'block' : 'none';
+        }
+        var div = document.createElement('div');
+        div.innerHTML = msg;
+        warningBanner.appendChild(div);
+        if (type == 'error') div.style = 'background: red; padding: 10px;';
+        else {
+          if (type == 'warning') div.style = 'background: yellow; padding: 10px;';
+          setTimeout(function() {
+            warningBanner.removeChild(div);
+            updateBannerVisibility();
+          }, 5000);
+        }
+        updateBannerVisibility();
+      }
+
+      var buildUrl = "Build";
+      var loaderUrl = buildUrl + "/WebBuild.loader.js";
+      var config = {
+        dataUrl: buildUrl + "/WebBuild.data",
+        frameworkUrl: buildUrl + "/WebBuild.framework.js",
+        codeUrl: buildUrl + "/WebBuild.wasm",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "DefaultCompany",
+        productName: "Smile Support Project",
+        productVersion: "1.0",
+        showBanner: unityShowBanner,
+      };
+
+      // By default, Unity keeps WebGL canvas render target size matched with
+      // the DOM size of the canvas element (scaled by window.devicePixelRatio)
+      // Set this to false if you want to decouple this synchronization from
+      // happening inside the engine, and you would instead like to size up
+      // the canvas DOM size and WebGL render target sizes yourself.
+      // config.matchWebGLToCanvasSize = false;
+
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+        // Mobile device style: fill the whole browser client area with the game canvas:
+
+        var meta = document.createElement('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes';
+        document.getElementsByTagName('head')[0].appendChild(meta);
+        container.className = "unity-mobile";
+        canvas.className = "unity-mobile";
+
+        // To lower canvas resolution on mobile devices to gain some
+        // performance, uncomment the following line:
+        // config.devicePixelRatio = 1;
+
+
+      } else {
+        // Desktop style: Render the game canvas in a window that can be maximized to fullscreen:
+
+        canvas.style.width = "540px";
+        canvas.style.height = "960px";
+      }
+
+      loadingBar.style.display = "block";
+
+      var script = document.createElement("script");
+      script.src = loaderUrl;
+      script.onload = () => {
+        createUnityInstance(canvas, config, (progress) => {
+          progressBarFull.style.width = 100 * progress + "%";
+              }).then((unityInstance) => {
+                unityInstanceRef = unityInstance;
+                loadingBar.style.display = "none";
+                fullscreenButton.onclick = () => {
+                  unityInstance.SetFullscreen(1);
+                };
+              }).catch((message) => {
+                alert(message);
+              });
+            };
+
+      document.body.appendChild(script);
+
+    </script>
+    <script>
+      // ブラウザの顔トラッキング(MediaPipe Face Landmarker)
+      // 笑顔の数値(0〜1)を、UnityのFaceSystemのOnWebSmileに送る
+      // Unityの練習画面が出ている間だけ、カメラと顔認識を動かす
+      // (Unityから window.nicoSetCameraActive(true/false) で切り替える)
+      (function () {
+        var WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+        var MODULE_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+        var MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+
+        var ui = document.getElementById("camera-ui");
+        var button = document.getElementById("camera-button");
+        var label = document.getElementById("camera-label");
+        var video = document.getElementById("camera-video");
+
+        var landmarker = null;   // 顔認識の部品（一度読み込んだら使い回す）
+        var stream = null;       // いまのカメラの映像
+        var rafId = 0;           // 認識のくり返しの番号（0なら止まっている）
+        var lastTime = -1;
+        var active = false;      // Unityの練習画面が出ているか
+        var session = 0;         // カメラを始める/止めるたびに増える番号（古い処理を無効にする）
+
+        function setLabel(text) {
+          label.textContent = text;
+        }
+
+        function showButton() {
+          button.style.display = "";
+          button.disabled = false;
+        }
+
+        function sendSmile(value) {
+          if (unityInstanceRef) {
+            unityInstanceRef.SendMessage("FaceSystem", "OnWebSmile", value);
+          }
+        }
+
+        async function createLandmarker(mp, vision) {
+          var options = { runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true };
+          try {
+            return await mp.FaceLandmarker.createFromOptions(vision, Object.assign({}, options, {
+              baseOptions: { modelAssetPath: MODEL_URL, delegate: "GPU" }
+            }));
+          } catch (e) {
+            console.warn("GPUで始められなかったので、CPUで試します", e);
+            return await mp.FaceLandmarker.createFromOptions(vision, Object.assign({}, options, {
+              baseOptions: { modelAssetPath: MODEL_URL, delegate: "CPU" }
+            }));
+          }
+        }
+
+        function loop() {
+          rafId = requestAnimationFrame(loop);
+
+          if (landmarker && video.readyState >= 2 && video.currentTime !== lastTime) {
+            lastTime = video.currentTime;
+            var result = landmarker.detectForVideo(video, performance.now());
+            var shapes = result.faceBlendshapes && result.faceBlendshapes[0];
+
+            if (shapes) {
+              var left = 0;
+              var right = 0;
+              for (var i = 0; i < shapes.categories.length; i++) {
+                var c = shapes.categories[i];
+                if (c.categoryName === "mouthSmileLeft") left = c.score;
+                else if (c.categoryName === "mouthSmileRight") right = c.score;
+              }
+              var smile = (left + right) / 2;
+              setLabel("笑顔 " + smile.toFixed(2) + (unityInstanceRef ? "" : "(Unity読み込み中)"));
+              sendSmile(smile);
+            } else {
+              setLabel("顔が見つかりません");
+            }
+          }
+        }
+
+        // カメラと顔認識を止める（カメラのランプも消える）
+        function stopStream() {
+          session++;
+
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+
+          if (stream) {
+            stream.getTracks().forEach(function (t) { t.stop(); });
+            stream = null;
+          }
+
+          video.srcObject = null;
+          video.style.display = "none";
+        }
+
+        // カメラを始めて、顔認識のくり返しを動かす
+        async function startStream() {
+          var mySession = ++session;
+
+          try {
+            setLabel("カメラを「許可」してください");
+            var s = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+              audio: false
+            });
+
+            // 待っている間に、止める操作があったら、このカメラは使わない
+            if (mySession !== session) {
+              s.getTracks().forEach(function (t) { t.stop(); });
+              return false;
+            }
+
+            stream = s;
+            video.srcObject = s;
+            await video.play();
+
+            if (mySession !== session) {
+              return false;
+            }
+
+            video.style.display = "block";
+            button.style.display = "none";
+            setLabel("");
+            lastTime = -1;
+            if (!rafId) loop();
+            return true;
+          } catch (e) {
+            if (mySession === session) {
+              console.error(e);
+              setLabel("失敗: " + (e && e.message ? e.message : e));
+              showButton();
+            }
+            return false;
+          }
+        }
+
+        // Unityから呼ばれる：練習画面が出たら true、出ていなければ false
+        window.nicoSetCameraActive = function (on) {
+          active = !!on;
+
+          if (active) {
+            ui.style.display = "flex";
+            setLabel("");
+
+            if (landmarker) {
+              // 顔認識の部品は読み込み済みなので、ボタンなしで、カメラを自動で始める
+              button.style.display = "none";
+              startStream();
+            } else {
+              showButton();
+            }
+          } else {
+            stopStream();
+            sendSmile(0);
+            setLabel("");
+            ui.style.display = "none";
+          }
+        };
+
+        button.addEventListener("click", async function () {
+          button.disabled = true;
+          try {
+            if (!landmarker) {
+              setLabel("読み込み中…(初回は数十秒かかります)");
+              var mp = await import(MODULE_URL);
+              var vision = await mp.FilesetResolver.forVisionTasks(WASM_URL);
+              landmarker = await createLandmarker(mp, vision);
+            }
+
+            // 読み込んでいる間に、練習画面を出たときは、カメラは始めない
+            if (!active) {
+              button.disabled = false;
+              return;
+            }
+
+            await startStream();
+          } catch (e) {
+            console.error(e);
+            setLabel("失敗: " + (e && e.message ? e.message : e));
+            showButton();
+          }
+        });
+      })();
+    </script>
+    <script>
+      // 名前を入れる窓
+      // Unityの名前の欄を押すと、window.nicoOpenNamePrompt が呼ばれる
+      // 「OK」で、入れた名前を、Unityの指定されたオブジェクトに送る
+      (function () {
+        var overlay = document.getElementById("name-prompt");
+        var input = document.getElementById("name-prompt-input");
+        var count = document.getElementById("name-prompt-count");
+        var okButton = document.getElementById("name-prompt-ok");
+        var cancelButton = document.getElementById("name-prompt-cancel");
+
+        var target = null;   // 名前の送り先 { objectName, methodName }
+
+        function updateCount() {
+          count.textContent = input.value.length + " / " + input.maxLength;
+        }
+
+        function close() {
+          overlay.style.display = "none";
+          input.blur();
+          target = null;
+        }
+
+        function commit() {
+          if (target && unityInstanceRef) {
+            unityInstanceRef.SendMessage(target.objectName, target.methodName, input.value);
+          }
+          close();
+        }
+
+        window.nicoOpenNamePrompt = function (objectName, methodName, currentText, maxLength) {
+          target = { objectName: objectName, methodName: methodName };
+          input.maxLength = maxLength > 0 ? maxLength : 10;
+          input.value = currentText || "";
+          updateCount();
+          overlay.style.display = "flex";
+          setTimeout(function () {
+            input.focus();
+            input.select();
+          }, 50);
+        };
+
+        okButton.addEventListener("click", commit);
+        cancelButton.addEventListener("click", close);
+        input.addEventListener("input", updateCount);
+
+        // 窓の外(暗い部分)を押したら、やめる
+        overlay.addEventListener("click", function (e) {
+          if (e.target === overlay) close();
+        });
+
+        // キー入力が、Unity側に取られないようにする
+        ["keydown", "keyup", "keypress"].forEach(function (name) {
+          input.addEventListener(name, function (e) {
+            e.stopPropagation();
+
+            if (name === "keydown") {
+              // 日本語の変換を確定するEnterは、無視する
+              var composing = e.isComposing || e.keyCode === 229;
+              if (e.key === "Enter" && !composing) {
+                e.preventDefault();
+                commit();
+              } else if (e.key === "Escape") {
+                close();
+              }
+            }
+          });
+        });
+      })();
+    </script>
+    <!-- ===== ログイン機能(ここから) =====
+     index.html の </body> の直前に、まるごと貼り付けてください -->
+<style>
+  /* ログインの窓(Unityの「ログイン」ボタンを押したときだけ出る) */
+  #login-dialog {
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 30;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.45); font-family: sans-serif;
+  }
+  #login-dialog-box {
+    box-sizing: border-box; width: min(88vw, 380px);
+    padding: 24px 20px 18px; border-radius: 18px; background: #fcf5f9;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+  }
+  #login-dialog-title {
+    font-size: 17px; font-weight: 700; color: #dd2586;
+    text-align: center; margin-bottom: 10px;
+  }
+  #login-dialog-text {
+    font-size: 13px; line-height: 1.7; color: #555; margin-bottom: 16px;
+  }
+  #login-dialog-box button {
+    display: block; width: 100%; box-sizing: border-box;
+    font: inherit; font-size: 16px; font-weight: 700;
+    padding: 13px 0; border-radius: 999px; cursor: pointer; margin-top: 10px;
+  }
+  #login-google { border: 0; background: #dd2586; color: #fff; }
+  #login-google:disabled { opacity: 0.6; cursor: default; }
+  #login-guest { border: 2px solid #df4b95; background: #fff; color: #df4b95; }
+  #login-message {
+    min-height: 18px; margin-top: 10px; font-size: 12px;
+    color: #c0305f; text-align: center;
+  }
+  #login-note { margin-top: 8px; font-size: 11px; line-height: 1.6; color: #999; }
+</style>
+
+<div id="login-dialog">
+  <div id="login-dialog-box">
+    <div id="login-dialog-title">ログイン</div>
+    <div id="login-dialog-text">
+      Googleアカウントでログインすると、練習の記録をクラウドに保存して、ほかの端末でも続きから使えます。
+    </div>
+    <button id="login-google">Googleでログイン</button>
+    <button id="login-guest">ゲストで使う</button>
+    <div id="login-message"></div>
+    <div id="login-note">
+      ゲストの記録は、この端末のブラウザの中だけに保存されます。機種変更やデータの削除で消えることがあります。
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  // Firebase(ログインとクラウド保存)
+  // ログインを使うときだけ、Googleのサーバー(www.gstatic.com)からプログラムを読み込む
+  (function () {
+    var CONFIG = {
+      apiKey: "AIzaSyA1_mOUH8CDnPSRAWbQD6u7yagX68QWBfE",
+      authDomain: "smile-support-project.firebaseapp.com",
+      projectId: "smile-support-project",
+      storageBucket: "smile-support-project.firebasestorage.app",
+      messagingSenderId: "17336782340",
+      appId: "1:17336782340:web:5dfbfa0ab52b6b207e2f51"
+    };
+    var SDK = "https://www.gstatic.com/firebasejs/10.12.2/";
+    var KEY = "nico_auth_wanted";   // 前回ログインしていたかの目印(ブラウザの中だけ)
+
+    var dialog = document.getElementById("login-dialog");
+    var googleBtn = document.getElementById("login-google");
+    var guestBtn = document.getElementById("login-guest");
+    var message = document.getElementById("login-message");
+
+    var fb = null;        // 読み込んだFirebaseの部品
+    var loading = null;   // 読み込み中の処理
+
+    function send(method, value) {
+      try {
+        if (window.unityInstanceRef) {
+          window.unityInstanceRef.SendMessage("AuthManager", method, value);
+        }
+      } catch (e) {
+        console.warn(e);
+      }
+    }
+
+    function setMessage(text) {
+      message.textContent = text || "";
+    }
+
+    function openDialog() {
+      setMessage("");
+      googleBtn.disabled = false;
+      dialog.style.display = "flex";
+    }
+
+    function closeDialog() {
+      dialog.style.display = "none";
+    }
+
+    function errorText(e) {
+      var code = e && e.code ? e.code : "";
+      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+        return "ログインをやめました";
+      }
+      if (code === "auth/popup-blocked") {
+        return "ポップアップがブロックされました。ブラウザの設定で許可してください";
+      }
+      if (code === "auth/unauthorized-domain") {
+        return "このアドレスではログインできません";
+      }
+      if (code === "auth/network-request-failed") {
+        return "通信に失敗しました。ネットワークを確認してください";
+      }
+      return "ログインできませんでした(" + (code || "不明なエラー") + ")";
+    }
+
+    // ログイン状態が変わったときに、Unityに知らせる
+    function onState(user) {
+      try {
+        if (user) localStorage.setItem(KEY, "1");
+        else localStorage.removeItem(KEY);
+      } catch (e) { }
+
+      send("OnAuthState", JSON.stringify({ signedIn: !!user }));
+      if (user) closeDialog();
+    }
+
+    // Firebaseのプログラムを読み込む(一度だけ)
+    function load() {
+      if (fb) return Promise.resolve(fb);
+      if (loading) return loading;
+
+      loading = Promise.all([
+        import(SDK + "firebase-app.js"),
+        import(SDK + "firebase-auth.js"),
+        import(SDK + "firebase-firestore.js")
+      ]).then(function (m) {
+        var app = m[0].initializeApp(CONFIG);
+        fb = {
+          auth: m[1].getAuth(app),
+          authM: m[1],
+          db: m[2].getFirestore(app),
+          fsM: m[2]
+        };
+        m[1].onAuthStateChanged(fb.auth, onState);
+        return fb;
+      }).catch(function (e) {
+        loading = null;
+        throw e;
+      });
+
+      return loading;
+    }
+
+    // Unityが起動して同意が済んだら呼ばれる
+    // 前回ログインしていた場合だけ、ここで読み込んで、ログイン状態を戻す
+    window.nicoAuthInit = function () {
+      var wanted = false;
+      try { wanted = localStorage.getItem(KEY) === "1"; } catch (e) { }
+      if (wanted) {
+        load().catch(function (e) { console.warn(e); });
+      }
+    };
+
+    // Unityの「ログイン」ボタンから呼ばれる:ログインの窓を出す
+    window.nicoOpenLoginDialog = function () {
+      openDialog();
+      // 「Googleでログイン」を押したときにすぐ動けるよう、先に読み込んでおく
+      load().catch(function () {
+        setMessage("読み込めませんでした。通信を確認してください");
+      });
+    };
+
+    // 「Googleでログイン」
+    // ポップアップは、押した直後でないと開けないので、読み込み済みのときだけ実行する
+    googleBtn.addEventListener("click", function () {
+      if (!fb) {
+        setMessage("読み込み中です。少し待って、もう一度押してください");
+        return;
+      }
+      setMessage("");
+      googleBtn.disabled = true;
+
+      var provider = new fb.authM.GoogleAuthProvider();
+      fb.authM.signInWithPopup(fb.auth, provider)
+        .catch(function (e) {
+          console.warn(e);
+          setMessage(errorText(e));
+        })
+        .then(function () {
+          googleBtn.disabled = false;
+        });
+    });
+
+    // 「ゲストで使う」
+    guestBtn.addEventListener("click", function () {
+      closeDialog();
+      send("OnLoginDialogResult", "guest");
+    });
+
+    // 窓の外(暗い部分)を押したら閉じる
+    dialog.addEventListener("click", function (e) {
+      if (e.target === dialog) {
+        closeDialog();
+        send("OnLoginDialogResult", "cancel");
+      }
+    });
+
+    // ログアウト
+    window.nicoAuthSignOut = function () {
+      if (!fb) return;
+      fb.authM.signOut(fb.auth).catch(function (e) {
+        console.warn(e);
+        send("OnCloudError", e && e.code ? e.code : "signout-failed");
+      });
+    };
+
+    // クラウドに保存(jsonは、Unityが作った文字列をそのまま入れる)
+    window.nicoCloudSave = function (json) {
+      if (!fb || !fb.auth.currentUser) return;
+      var uid = fb.auth.currentUser.uid;
+      fb.fsM.setDoc(fb.fsM.doc(fb.db, "users", uid), {
+        data: json,
+        updatedAt: fb.fsM.serverTimestamp()
+      }).then(function () {
+        send("OnCloudSaved", "");
+      }).catch(function (e) {
+        console.warn(e);
+        send("OnCloudError", e && e.code ? e.code : "save-failed");
+      });
+    };
+
+    // クラウドから読み込み(ないときは空の文字列を返す)
+    window.nicoCloudLoad = function () {
+      if (!fb || !fb.auth.currentUser) return;
+      var uid = fb.auth.currentUser.uid;
+      fb.fsM.getDoc(fb.fsM.doc(fb.db, "users", uid)).then(function (snap) {
+        var text = "";
+        if (snap.exists()) {
+          var d = snap.data();
+          if (d && typeof d.data === "string") text = d.data;
+        }
+        send("OnCloudData", text);
+      }).catch(function (e) {
+        console.warn(e);
+        send("OnCloudError", e && e.code ? e.code : "load-failed");
+      });
+    };
+  })();
+</script>
+<!-- ===== ログイン機能(ここまで) ===== -->
+
+  </body>
+</html>

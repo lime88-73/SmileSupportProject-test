@@ -448,12 +448,12 @@
      index.html の </body> の直前に、まるごと貼り付けてください -->
 <style>
   /* ログインの窓(Unityの「ログイン」ボタンを押したときだけ出る) */
-  #login-dialog {
+  #login-dialog, #delete-dialog {
     position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 30;
     display: none; align-items: center; justify-content: center;
     background: rgba(0, 0, 0, 0.45); font-family: sans-serif;
   }
-  #login-dialog-box {
+  #login-dialog-box, #delete-dialog-box {
     position: relative; box-sizing: border-box; width: min(90vw, 400px);
     padding: 22px 24px 28px; border-radius: 22px; background: #fcf5f9;
     border: 2px solid #f2c3d5; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
@@ -483,6 +483,17 @@
   #login-google:disabled { opacity: 0.6; cursor: default; }
   #login-google svg { width: 20px; height: 20px; flex: none; }
   #login-guest { border: 0; background: #df4b95; color: #fff; }
+  #delete-title {
+    margin: 4px 0 14px; text-align: center;
+    font-size: 16px; font-weight: 700; color: #c0305f;
+  }
+  #delete-text {
+    font-size: 13px; line-height: 1.8; color: #666; text-align: left; margin: 0 0 18px;
+  }
+  #delete-go { border: 0; background: #c0305f; color: #fff; }
+  #delete-go:disabled { opacity: 0.6; cursor: default; }
+  #delete-cancel { border: 2px solid #f2c3d5; background: #fff; color: #444; }
+  #delete-message { min-height: 18px; margin-top: 12px; font-size: 12px; color: #c0305f; text-align: center; }
   #login-message {
     min-height: 18px; margin-top: 14px; font-size: 12px;
     color: #c0305f; text-align: center;
@@ -531,6 +542,19 @@
   </div>
 </div>
 
+<div id="delete-dialog">
+  <div id="delete-dialog-box">
+    <div id="delete-title">アカウントの削除</div>
+    <div id="delete-text">
+      アカウントと、クラウドに保存した記録・プロフィールを、すべて削除します。この端末の記録も消えます。元に戻せません。<br>
+      安全のため、Googleでもう一度ログインして、確認します。
+    </div>
+    <button id="delete-go" class="login-btn">Googleで確認して削除する</button>
+    <button id="delete-cancel" class="login-btn">やめる</button>
+    <div id="delete-message"></div>
+  </div>
+</div>
+
 <div id="nico-toast"></div>
 
 <script type="module">
@@ -555,7 +579,7 @@
 
     var toast = document.getElementById("nico-toast");
     var toastTimer = null;
-    var userStarted = false;   // 「Googleでログイン」を自分で押したか(ページを開き直したときの自動ログインと区別する)
+    var userStarted = false;   // 「Googleでログイン」を押している最中か
 
     // 短いお知らせを、約2.5秒だけ出す
     function showToast(text, isError) {
@@ -619,14 +643,6 @@
       } catch (e) { }
 
       send("OnAuthState", JSON.stringify({ signedIn: !!user }));
-      if (user) {
-        closeDialog();
-        // 自分でログインしたときだけ、お知らせを出す
-        if (userStarted) {
-          userStarted = false;
-          showToast("ログインが完了しました！", false);
-        }
-      }
     }
 
     // Firebaseのプログラムを読み込む(一度だけ)
@@ -670,7 +686,17 @@
     window.nicoOpenLoginDialog = function () {
       openDialog();
       // 「Googleでログイン」を押したときにすぐ動けるよう、先に読み込んでおく
-      load().catch(function () {
+      load().then(function (f) {
+        // 前回のログインの復元が終わるのを待って、すでにログイン済みなら窓を閉じる
+        var ready = f.auth.authStateReady ? f.auth.authStateReady() : Promise.resolve();
+        return ready.then(function () {
+          if (f.auth.currentUser) {
+            closeDialog();
+            send("OnLoginDialogResult", "cancel");
+            showToast("すでにログインしています", false);
+          }
+        });
+      }).catch(function () {
         setMessage("読み込めませんでした。通信を確認してください");
       });
     };
@@ -688,6 +714,12 @@
 
       var provider = new fb.authM.GoogleAuthProvider();
       fb.authM.signInWithPopup(fb.auth, provider)
+        .then(function () {
+          // ログイン成功:窓を閉じて、お知らせを出す
+          userStarted = false;
+          closeDialog();
+          showToast("ログインが完了しました！", false);
+        })
         .catch(function (e) {
           console.warn(e);
           userStarted = false;
@@ -724,6 +756,83 @@
         closeDialog();
         send("OnLoginDialogResult", "cancel");
       }
+    });
+
+    // ===== アカウントの削除 =====
+    var delDialog = document.getElementById("delete-dialog");
+    var delGo = document.getElementById("delete-go");
+    var delCancel = document.getElementById("delete-cancel");
+    var delMessage = document.getElementById("delete-message");
+
+    function closeDeleteDialog() {
+      delDialog.style.display = "none";
+    }
+
+    // Unityの「アカウントを削除する」から呼ばれる:確認の窓を出す
+    window.nicoAuthDeleteAccount = function () {
+      if (!fb || !fb.auth.currentUser) {
+        showToast("ログインしていません", true);
+        send("OnAccountDeleteResult", "error");
+        return;
+      }
+      delMessage.textContent = "";
+      delGo.disabled = false;
+      delDialog.style.display = "flex";
+    };
+
+    delCancel.addEventListener("click", function () {
+      closeDeleteDialog();
+      send("OnAccountDeleteResult", "cancel");
+    });
+
+    delDialog.addEventListener("click", function (e) {
+      if (e.target === delDialog) {
+        closeDeleteDialog();
+        send("OnAccountDeleteResult", "cancel");
+      }
+    });
+
+    // 「Googleで確認して削除する」:もう一度Googleで確認 → クラウドの記録を削除 → アカウントを削除
+    delGo.addEventListener("click", function () {
+      var user = fb && fb.auth.currentUser;
+      if (!user) {
+        closeDeleteDialog();
+        send("OnAccountDeleteResult", "error");
+        return;
+      }
+
+      delMessage.textContent = "";
+      delGo.disabled = true;
+
+      var provider = new fb.authM.GoogleAuthProvider();
+      fb.authM.reauthenticateWithPopup(user, provider)
+        .then(function () {
+          return fb.fsM.deleteDoc(fb.fsM.doc(fb.db, "users", user.uid));
+        })
+        .then(function () {
+          return fb.authM.deleteUser(user);
+        })
+        .then(function () {
+          closeDeleteDialog();
+          showToast("アカウントを削除しました", false);
+          send("OnAccountDeleteResult", "deleted");
+        })
+        .catch(function (e) {
+          console.warn(e);
+          var code = e && e.code ? e.code : "";
+          if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+            delMessage.textContent = "確認をやめました";
+          } else if (code === "auth/user-mismatch") {
+            delMessage.textContent = "別のアカウントです。ログイン中のアカウントで確認してください";
+          } else {
+            closeDeleteDialog();
+            showToast("アカウントの削除に失敗しました", true);
+            send("OnAccountDeleteResult", "error");
+          }
+        })
+        .then(function () {
+          delGo.disabled = false;
+        });
     });
 
     // ログアウト
@@ -772,8 +881,6 @@
   })();
 </script>
 <!-- ===== ログイン機能(ここまで) ===== -->
-
-
 
   </body>
 </html>
